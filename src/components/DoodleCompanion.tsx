@@ -4464,7 +4464,7 @@ export const DoodleCompanion: React.FC<DoodleCompanionProps> = ({
         aria-label={
           isAngelsDemons
             ? `The Angels And Demons companion, currently feeling ${expression}. Drag and throw to boundaries to separate and reunite, or double-click to slam staff.`
-            : `The Angels Tec AI companion, currently feeling ${expression}. Drag to move, rub to calm, or double-tap.`
+            : `The Angels Tec companion, currently feeling ${expression}. Drag to move, rub to calm, or double-tap.`
         }
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}

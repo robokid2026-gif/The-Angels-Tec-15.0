@@ -52,13 +52,13 @@ import type {
   ChatThread,
   CompanionMode,
   DoodleExpression,
-  GroundingSource,
   LayoutMode,
   UserLocation,
   WeatherForecastData,
   ZenCadenceId,
 } from "./types";
 import type { DoodleGestureId } from "./utils/doodleGestures";
+import { streamChatWithGemini } from "./utils/geminiClient";
 import { soundEffects } from "./utils/soundEffects";
 import { useTimeOfDayTheme } from "./utils/timeOfDay";
 
@@ -163,10 +163,11 @@ export default function App() {
   const [streamingText, setStreamingText] = useState("");
   const [chatError, setChatError] = useState<string | null>(null);
 
-  const [selectedModel, setSelectedModel] = useState<ChatModelId>("free-ai");
+  const [selectedModel, setSelectedModel] =
+    useState<ChatModelId>("gemini-4-hydrogen");
   const [fastMode, setFastMode] = useState<boolean>(true);
   const [groundingMode, setGroundingMode] =
-    useState<ChatGroundingMode>("search");
+    useState<ChatGroundingMode>("none");
   const [userLocation, setUserLocation] = useState<UserLocation | null>(null);
   const [locationStatus, setLocationStatus] = useState<
     "idle" | "locating" | "ready" | "denied"
@@ -548,7 +549,6 @@ export default function App() {
   } = useLiveVoice({
     companionMode: requestedCompanionMode,
     selectedModel,
-    threadId: activeThread.id,
     onUserTranscript: (text) => {
       appendMessageToThread(activeThreadIdRef.current, {
         role: "user",
@@ -896,7 +896,7 @@ export default function App() {
     [locationStatus, userLocation]
   );
 
-  // Send message to SSE /api/chat/stream (with attachments, Lightning Fast mode, Weather widget, Search/Maps grounding)
+  // Send message to SSE /api/chat/stream (powered by Gemini AI)
   const sendTextMessage = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
@@ -942,107 +942,36 @@ export default function App() {
       const weatherPromise = resolveWeatherForPrompt(effectivePrompt);
 
       try {
-        const res = await fetch("/api/chat/stream", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            messages: payloadMessages,
-            doodleMood: moodOverride ?? baseExpression,
-            companionMode: requestedCompanionMode,
-            model: selectedModel,
-            groundingMode,
-            userLocation,
-            attachments: attachmentsToSend,
-            fastMode,
-            threadId: targetThreadId,
-          }),
+        const weatherData = await weatherPromise;
+        const result = await streamChatWithGemini({
+          messages: payloadMessages,
+          doodleMood: moodOverride ?? baseExpression,
+          companionMode: requestedCompanionMode,
+          model: selectedModel,
+          groundingMode,
+          userLocation,
+          attachments: attachmentsToSend,
+          fastMode,
+          weatherData,
+          onDelta: (accumulated) => {
+            setStreamingText(accumulated);
+          },
         });
 
-        if (!res.ok || !res.body) {
-          const errPayload = (await res.json().catch(() => ({}))) as {
-            error?: string;
-          };
-          throw new Error(
-            errPayload.error || "Unable to reach The Angels Tec stream."
-          );
-        }
-
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let sseBuffer = "";
-        let accumulatedReply = "";
-        let finalExpr: DoodleExpression = "cheerful";
-        let finalModelUsed: ChatModelId = selectedModel;
-        let finalGroundingMode: ChatGroundingMode = groundingMode;
-        let finalSources: GroundingSource[] = [];
-        let receivedDone = false;
-
-        const processSseFrame = (frame: string) => {
-          for (const rawLine of frame.split(/\r?\n/)) {
-            const line = rawLine.trim();
-            if (!line.startsWith("data:")) continue;
-            const rawJson = line.slice(5).trim();
-            if (!rawJson) continue;
-            const evt = JSON.parse(rawJson) as {
-              type?: string;
-              text?: string;
-              groundingSources?: GroundingSource[];
-              expression?: DoodleExpression;
-              modelUsed?: ChatModelId;
-              groundingMode?: ChatGroundingMode;
-              error?: string;
-            };
-
-            if (evt.type === "delta" && evt.text) {
-              accumulatedReply += evt.text;
-              setStreamingText(accumulatedReply);
-            } else if (evt.type === "sources" && evt.groundingSources) {
-              finalSources = evt.groundingSources;
-            } else if (evt.type === "done") {
-              receivedDone = true;
-              if (evt.expression) finalExpr = evt.expression;
-              if (evt.modelUsed) finalModelUsed = evt.modelUsed;
-              if (evt.groundingMode) finalGroundingMode = evt.groundingMode;
-            } else if (evt.type === "error") {
-              throw new Error(evt.error || "Streaming response failed.");
-            }
-          }
-        };
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          sseBuffer += decoder.decode(value, { stream: true });
-          const frames = sseBuffer.split(/\r?\n\r?\n/);
-          sseBuffer = frames.pop() ?? "";
-          for (const frame of frames) {
-            processSseFrame(frame);
-          }
-        }
-
-        if (sseBuffer.trim()) {
-          processSseFrame(sseBuffer);
-        }
-
-        if (!receivedDone && !accumulatedReply.trim()) {
-          throw new Error("The AI stream ended before returning a reply. Please try again.");
-        }
-
-        const weatherData = await weatherPromise;
-        const replyText =
-          accumulatedReply.trim() || "I'm right here! Tell me more.";
-
         setStreamingText("");
-        setBaseExpression(finalExpr);
-        soundEffects.playReply(finalExpr);
+        setBaseExpression(result.expression);
+        soundEffects.playReply(result.expression);
         appendMessageToThread(targetThreadId, {
           role: "assistant",
-          content: replyText,
-          expression: finalExpr,
+          content: result.replyText,
+          expression: result.expression,
           source: "text",
-          modelUsed: finalModelUsed,
-          groundingMode: finalGroundingMode,
-          groundingSources: finalSources.length > 0 ? finalSources : undefined,
+          modelUsed: result.modelUsed,
+          groundingMode: result.groundingMode,
+          groundingSources:
+            result.groundingSources.length > 0
+              ? result.groundingSources
+              : undefined,
           weather: weatherData,
         });
       } catch (err) {
@@ -1050,7 +979,7 @@ export default function App() {
         const message =
           err instanceof Error
             ? err.message
-            : "Something went wrong while contacting The Angels Tec.";
+            : "Something went wrong while contacting Gemini AI.";
         setChatError(message);
         setBaseExpression("empathetic");
       } finally {
@@ -1768,6 +1697,7 @@ export default function App() {
                 onSignIn={handleGoogleSignIn}
                 isSigningIn={isSigningIn}
                 isMobileLayout={isMobileLayout}
+                selectedModel={selectedModel}
                 onActivity={(expr) => {
                   setMoodOverride(null);
                   setBaseExpression(expr);
@@ -1781,6 +1711,7 @@ export default function App() {
               <MusicStudio
                 companionMode={requestedCompanionMode}
                 isMobileLayout={isMobileLayout}
+                selectedModel={selectedModel}
                 onMusicActivity={(active) => {
                   if (active) {
                     setMoodOverride(null);

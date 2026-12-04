@@ -61,7 +61,7 @@
     },
     "SlideDeck": {
       "title": "SlideDeck",
-      "description": "Metadata for an AI-generated or Google Slides presentation owned by a user.",
+      "description": "Metadata for a database-built or Google Slides presentation owned by a user.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -73,78 +73,6 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "userId", "title", "slideCount", "createdAt", "updatedAt"]
-    },
-    "CustomAiAgent": {
-      "title": "CustomAiAgent",
-      "description": "User-built custom Gemini AI assistant configuration stored in Firestore.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "tagline": { "type": "string", "maxLength": 180 },
-        "systemPrompt": { "type": "string", "minLength": 1, "maxLength": 8000 },
-        "model": {
-          "type": "string",
-          "enum": [
-            "gemini-3.1-flash-lite",
-            "gemini-4-hydrogen",
-            "gemini-4-neon",
-            "gemini-4-carbon"
-          ],
-          "maxLength": 64
-        },
-        "tone": {
-          "type": "string",
-          "enum": ["helpful", "creative", "scholar", "coach", "playful", "strict"],
-          "maxLength": 32
-        },
-        "starterPrompt": { "type": "string", "maxLength": 300 },
-        "accentColor": { "type": "string", "maxLength": 16 },
-        "entryCount": { "type": "integer" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": [
-        "id",
-        "userId",
-        "name",
-        "systemPrompt",
-        "model",
-        "tone",
-        "entryCount",
-        "createdAt",
-        "updatedAt"
-      ]
-    },
-    "CustomAiKnowledge": {
-      "title": "CustomAiKnowledge",
-      "description": "Knowledge database record belonging to a user's custom Gemini AI.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "agentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
-        "category": {
-          "type": "string",
-          "enum": ["fact", "faq", "rule", "memory", "doc"],
-          "maxLength": 32
-        },
-        "content": { "type": "string", "minLength": 1, "maxLength": 12000 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": [
-        "id",
-        "agentId",
-        "userId",
-        "title",
-        "category",
-        "content",
-        "createdAt",
-        "updatedAt"
-      ]
     }
   },
   "firestore": {
@@ -167,14 +95,6 @@
     "/users/{userId}/decks/{deckId}": {
       "schema": { "$ref": "#/entities/SlideDeck" },
       "description": "User's presentation decks and Google Slides links."
-    },
-    "/users/{userId}/customAis/{agentId}": {
-      "schema": { "$ref": "#/entities/CustomAiAgent" },
-      "description": "User-built custom Gemini AI assistants."
-    },
-    "/users/{userId}/customAis/{agentId}/knowledge/{itemId}": {
-      "schema": { "$ref": "#/entities/CustomAiKnowledge" },
-      "description": "Structured database knowledge records grounding a custom AI."
     }
   }
 }

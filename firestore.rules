@@ -98,44 +98,6 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidCustomAiAgent(data, userId, agentId) {
-      return data.keys().hasAll(['id', 'userId', 'name', 'systemPrompt', 'model', 'tone', 'entryCount', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'userId', 'name', 'tagline', 'systemPrompt', 'model', 'tone', 'starterPrompt', 'accentColor', 'entryCount', 'createdAt', 'updatedAt'])
-        && data.id == agentId
-        && isValidId(data.id)
-        && data.userId == userId
-        && isValidId(data.userId)
-        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
-        && (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 180))
-        && data.systemPrompt is string && data.systemPrompt.size() >= 1 && data.systemPrompt.size() <= 8000
-        && data.model is string && data.model.size() <= 64
-        && data.model in ['gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon']
-        && data.tone is string && data.tone.size() <= 32
-        && data.tone in ['helpful', 'creative', 'scholar', 'coach', 'playful', 'strict']
-        && (!('starterPrompt' in data) || (data.starterPrompt is string && data.starterPrompt.size() <= 300))
-        && (!('accentColor' in data) || (data.accentColor is string && data.accentColor.size() <= 16))
-        && data.entryCount is int && data.entryCount >= 0 && data.entryCount <= 500
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidCustomAiKnowledge(data, userId, agentId, itemId) {
-      return data.keys().hasAll(['id', 'agentId', 'userId', 'title', 'category', 'content', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'agentId', 'userId', 'title', 'category', 'content', 'createdAt', 'updatedAt'])
-        && data.id == itemId
-        && isValidId(data.id)
-        && data.agentId == agentId
-        && isValidId(data.agentId)
-        && data.userId == userId
-        && isValidId(data.userId)
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
-        && data.category is string && data.category.size() <= 32
-        && data.category in ['fact', 'faq', 'rule', 'memory', 'doc']
-        && data.content is string && data.content.size() >= 1 && data.content.size() <= 12000
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
@@ -252,70 +214,6 @@ service cloud.firestore {
           && isOwner(userId)
           && isValidId(userId)
           && isValidId(deckId);
-      }
-
-      match /customAis/{agentId} {
-        allow get: if isOwner(userId) && isValidId(userId) && isValidId(agentId);
-        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
-        allow create: if isVerifiedUser()
-          && isOwner(userId)
-          && isValidId(userId)
-          && isValidId(agentId)
-          && isValidCustomAiAgent(incoming(), userId, agentId)
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time;
-        allow update: if isVerifiedUser()
-          && isOwner(userId)
-          && isValidId(userId)
-          && isValidId(agentId)
-          && isValidCustomAiAgent(incoming(), userId, agentId)
-          && incoming().id == existing().id
-          && incoming().userId == existing().userId
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'tagline', 'systemPrompt', 'model', 'tone', 'starterPrompt', 'accentColor', 'entryCount', 'updatedAt']);
-        allow delete: if isVerifiedUser()
-          && isOwner(userId)
-          && isValidId(userId)
-          && isValidId(agentId);
-
-        match /knowledge/{itemId} {
-          allow get: if isOwner(userId)
-            && isValidId(userId)
-            && isValidId(agentId)
-            && isValidId(itemId)
-            && exists(/databases/$(database)/documents/users/$(userId)/customAis/$(agentId));
-          allow list: if isOwner(userId)
-            && existing().userId == request.auth.uid
-            && existing().agentId == agentId;
-          allow create: if isVerifiedUser()
-            && isOwner(userId)
-            && isValidId(userId)
-            && isValidId(agentId)
-            && isValidId(itemId)
-            && isValidCustomAiKnowledge(incoming(), userId, agentId, itemId)
-            && incoming().createdAt == request.time
-            && incoming().updatedAt == request.time
-            && exists(/databases/$(database)/documents/users/$(userId)/customAis/$(agentId));
-          allow update: if isVerifiedUser()
-            && isOwner(userId)
-            && isValidId(userId)
-            && isValidId(agentId)
-            && isValidId(itemId)
-            && isValidCustomAiKnowledge(incoming(), userId, agentId, itemId)
-            && incoming().id == existing().id
-            && incoming().agentId == existing().agentId
-            && incoming().userId == existing().userId
-            && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'content', 'updatedAt'])
-            && exists(/databases/$(database)/documents/users/$(userId)/customAis/$(agentId));
-          allow delete: if isVerifiedUser()
-            && isOwner(userId)
-            && isValidId(userId)
-            && isValidId(agentId)
-            && isValidId(itemId);
-        }
       }
     }
   }

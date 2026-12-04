@@ -36,6 +36,10 @@ import type {
   SlideLayoutType,
 } from "../types";
 import { getIdToken, syncDeckToFirestore } from "../lib/firebase";
+import {
+  generateSlidesWithGemini,
+  rewriteSlideWithGemini,
+} from "../utils/geminiClient";
 import { soundEffects } from "../utils/soundEffects";
 
 const DECKS_STORAGE_KEY = "angels-tec-slide-decks-v1";
@@ -46,6 +50,7 @@ interface SlidesStudioProps {
   onSignIn: () => Promise<void>;
   isSigningIn?: boolean;
   isMobileLayout?: boolean;
+  selectedModel?: string;
   onActivity?: (expr: DoodleExpression) => void;
 }
 
@@ -149,19 +154,20 @@ export const SlidesStudio: React.FC<SlidesStudioProps> = ({
   onSignIn,
   isSigningIn = false,
   isMobileLayout = false,
+  selectedModel,
   onActivity,
 }) => {
   const [decks, setDecks] = useState<SlideDeck[]>(loadLocalDecks);
   const [activeDeckId, setActiveDeckId] = useState<string>(() => decks[0].id);
   const [selectedSlideIdx, setSelectedSlideIdx] = useState(0);
 
-  // AI Generator state
+  // Gemini Slide Generator state
   const [topicPrompt, setTopicPrompt] = useState("");
   const [slideCount, setSlideCount] = useState(5);
   const [tone, setTone] = useState("Clean & Executive");
   const [isGenerating, setIsGenerating] = useState(false);
 
-  // AI Slide Rewrite state
+  // Gemini Slide Rewrite state
   const [rewritePrompt, setRewritePrompt] = useState("");
   const [isRewriting, setIsRewriting] = useState(false);
 
@@ -326,7 +332,7 @@ export const SlidesStudio: React.FC<SlidesStudioProps> = ({
     };
   }, [activeDeck.slides.length, isPresenting]);
 
-  // AI Generate Deck
+  // Gemini Generate Deck
   const handleGenerateDeck = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const clean = topicPrompt.trim();
@@ -338,19 +344,12 @@ export const SlidesStudio: React.FC<SlidesStudioProps> = ({
     onActivity?.("focused");
 
     try {
-      const res = await fetch("/api/slides/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          topic: clean,
-          slideCount,
-          tone,
-        }),
+      const data = await generateSlidesWithGemini({
+        topic: clean,
+        slideCount,
+        tone,
+        model: selectedModel,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Unable to generate presentation.");
-      }
 
       const newDeck: SlideDeck = {
         id: createId("deck"),
@@ -371,11 +370,11 @@ export const SlidesStudio: React.FC<SlidesStudioProps> = ({
       setTopicPrompt("");
       soundEffects.playReply("proud");
       onActivity?.("proud");
-      flashNotice(`Created "${newDeck.title}" (${newDeck.slides.length} slides).`);
+      flashNotice(`Created "${newDeck.title}" (${newDeck.slides.length} slides) with Gemini AI.`);
       void persistDeckMetadata(newDeck);
     } catch (err) {
       setErrorMessage(
-        err instanceof Error ? err.message : "Slide generation failed."
+        err instanceof Error ? err.message : "Slide generation with Gemini AI failed."
       );
       onActivity?.("empathetic");
     } finally {
@@ -383,7 +382,7 @@ export const SlidesStudio: React.FC<SlidesStudioProps> = ({
     }
   };
 
-  // AI Rewrite Active Slide
+  // Gemini Rewrite Active Slide
   const handleRewriteSlide = async () => {
     if (!activeSlide || isRewriting) return;
     soundEffects.playClick();
@@ -392,21 +391,14 @@ export const SlidesStudio: React.FC<SlidesStudioProps> = ({
     onActivity?.("curious");
 
     try {
-      const res = await fetch("/api/slides/rewrite", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          slide: activeSlide,
-          instruction:
-            rewritePrompt.trim() ||
-            "Make the copy sharper, clearer, and presentation-ready",
-          deckTitle: activeDeck.title,
-        }),
+      const data = await rewriteSlideWithGemini({
+        slide: activeSlide,
+        instruction:
+          rewritePrompt.trim() ||
+          "Make the copy sharper, clearer, and presentation-ready",
+        deckTitle: activeDeck.title,
+        model: selectedModel,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Could not rewrite slide.");
-      }
       updateActiveSlide({
         title: data.title || activeSlide.title,
         body: data.body ?? activeSlide.body,
@@ -416,10 +408,10 @@ export const SlidesStudio: React.FC<SlidesStudioProps> = ({
       setRewritePrompt("");
       soundEffects.playReply("excited");
       onActivity?.("excited");
-      flashNotice("Slide updated with Free.ai.");
+      flashNotice("Slide updated with Gemini AI.");
     } catch (err) {
       setErrorMessage(
-        err instanceof Error ? err.message : "Failed to rewrite slide."
+        err instanceof Error ? err.message : "Failed to rewrite slide with Gemini AI."
       );
     } finally {
       setIsRewriting(false);
@@ -1222,7 +1214,7 @@ export const SlidesStudio: React.FC<SlidesStudioProps> = ({
                 Dynamic Google Slides Studio
               </h1>
               <p className="text-sm text-[#4D627A] mt-0.5">
-                Generate presentations with Free.ai, open &amp; edit Google Slides
+                Generate presentations with Gemini AI, open &amp; edit Google Slides
                 from Drive, and present full-screen.
               </p>
             </div>
@@ -1375,7 +1367,7 @@ export const SlidesStudio: React.FC<SlidesStudioProps> = ({
             </div>
           </div>
 
-          {/* AI Generator Form */}
+          {/* Gemini Deck Generator Form */}
           <form
             onSubmit={handleGenerateDeck}
             className="grid grid-cols-1 md:grid-cols-12 gap-2.5 pt-2 border-t border-[#EDF3F9]"
@@ -1849,13 +1841,13 @@ export const SlidesStudio: React.FC<SlidesStudioProps> = ({
                     />
                   </div>
 
-                  {/* Free.ai Slide Rewrite Bar */}
+                  {/* Gemini Slide Rewrite Bar */}
                   <div className="flex gap-2">
                     <input
                       type="text"
                       value={rewritePrompt}
                       onChange={(e) => setRewritePrompt(e.target.value)}
-                      placeholder="Refine with Free.ai (e.g., Add key facts)..."
+                      placeholder="Refine with Gemini AI (e.g., Add key facts)..."
                       className="flex-1 h-9 px-3 rounded-xl border border-[#DCE6F2] bg-[#F5F9FD] text-xs text-[#0F1D2E] focus:outline-none focus:border-[#38BDF8]"
                     />
                     <button
@@ -1869,7 +1861,7 @@ export const SlidesStudio: React.FC<SlidesStudioProps> = ({
                       ) : (
                         <Wand2 className="w-3.5 h-3.5" />
                       )}
-                      <span>Free.ai Rewrite</span>
+                      <span>Gemini Rewrite</span>
                     </button>
                   </div>
                 </div>

@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChatModelId, CompanionMode, VoiceStatus } from "../types";
+import type {
+  ChatModelId,
+  CompanionMode,
+  VoiceStatus,
+} from "../types";
+import { generateVoiceTurnWithGemini } from "../utils/geminiClient";
 import { selectSpeechVoiceConfig } from "../utils/voiceSelection";
 
 interface UseLiveVoiceOptions {
   companionMode?: CompanionMode;
   selectedModel?: ChatModelId;
-  threadId?: string;
   onUserTranscript?: (text: string) => void;
   onAssistantTranscript?: (text: string) => void;
   onSpeakingChange?: (speaking: boolean) => void;
@@ -63,8 +67,7 @@ function stripMarkdownForSpeech(text: string): string {
 
 export function useLiveVoice({
   companionMode = "angels",
-  selectedModel = "free-ai",
-  threadId,
+  selectedModel = "gemini-4-hydrogen",
   onUserTranscript,
   onAssistantTranscript,
   onSpeakingChange,
@@ -81,8 +84,6 @@ export function useLiveVoice({
   companionModeRef.current = companionMode;
   const selectedModelRef = useRef<ChatModelId>(selectedModel);
   selectedModelRef.current = selectedModel;
-  const threadIdRef = useRef<string | undefined>(threadId);
-  threadIdRef.current = threadId;
 
   const streamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -243,30 +244,16 @@ export function useLiveVoice({
           { role: "user" as const, content: clean },
         ];
 
-        const res = await fetch("/api/chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            messages: nextHistory,
-            companionMode: companionModeRef.current,
-            model: selectedModelRef.current,
-            groundingMode: "search",
-            threadId: threadIdRef.current,
-          }),
+        const geminiResult = await generateVoiceTurnWithGemini({
+          history: nextHistory,
+          companionMode: companionModeRef.current,
+          model: selectedModelRef.current,
         });
-
-        const payload = (await res.json().catch(() => ({}))) as {
-          reply?: string;
-          error?: string;
-        };
-
-        if (!res.ok) {
-          throw new Error(payload.error || "Free.ai voice request failed.");
-        }
         if (isDisconnectedRef.current) return;
 
         const replyText =
-          payload.reply?.trim() || "Here is my response from Free.ai.";
+          geminiResult.replyText.trim() ||
+          "I heard you—let me know how I can help.";
 
         turnHistoryRef.current = [
           ...nextHistory,
@@ -280,7 +267,7 @@ export function useLiveVoice({
           setError(
             err instanceof Error
               ? err.message
-              : "Could not reach Free.ai."
+              : "Could not reach Gemini AI for Direct Talk."
           );
           setStatus("error");
           cleanupResources();

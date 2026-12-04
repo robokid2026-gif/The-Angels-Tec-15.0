@@ -15,7 +15,12 @@ import {
   Trash2,
   Wand2,
 } from "lucide-react";
-import type { CompanionMode, GeneratedTrack, SongCreationMode } from "../types";
+import type {
+  CompanionMode,
+  GeneratedTrack,
+  SongCreationMode,
+} from "../types";
+import { composeSongWithGemini } from "../utils/geminiClient";
 import { musicSynth, sanitizeTrack } from "../utils/musicSynth";
 import { soundEffects } from "../utils/soundEffects";
 
@@ -101,7 +106,7 @@ const DEFAULT_STARTER_TRACK: GeneratedTrack = {
       ],
     },
   ],
-  deliveredBy: "Free.ai · The Angels Tec",
+  deliveredBy: "Gemini AI · The Angels Tec",
   chords: [
     { bar: 0, name: "Cmaj7", midis: [60, 64, 67, 71] },
     { bar: 1, name: "Am7", midis: [57, 60, 64, 67] },
@@ -181,12 +186,14 @@ function loadTracks(): GeneratedTrack[] {
 interface MusicStudioProps {
   companionMode?: CompanionMode;
   isMobileLayout?: boolean;
+  selectedModel?: string;
   onMusicActivity?: (active: boolean, mood?: string) => void;
 }
 
 export const MusicStudio: React.FC<MusicStudioProps> = ({
   companionMode = "angels",
   isMobileLayout = false,
+  selectedModel,
   onMusicActivity,
 }) => {
   const [tracks, setTracks] = useState<GeneratedTrack[]>(loadTracks);
@@ -492,35 +499,17 @@ export const MusicStudio: React.FC<MusicStudioProps> = ({
     setIsComposing(true);
 
     try {
-      const res = await fetch("/api/song-rap/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          prompt: cleanPrompt,
-          mode: creationMode,
-          genre: selectedGenre,
-          lengthMode,
-          includeVocals: creationMode !== "beat" && includeVocals,
-          companionMode,
-        }),
+      const data = await composeSongWithGemini({
+        prompt: cleanPrompt,
+        mode: creationMode,
+        genre: selectedGenre,
+        lengthMode,
+        companionMode,
+        model: selectedModel,
       });
 
-      const rawBody = await res.text();
-      let data: Record<string, unknown> = {};
-      try {
-        data = JSON.parse(rawBody) as Record<string, unknown>;
-      } catch {
-        data = {};
-      }
-      if (!res.ok) {
-        throw new Error(
-          (typeof data.error === "string" && data.error) ||
-            "Unable to create track right now."
-        );
-      }
-
       const newTrack: GeneratedTrack = sanitizeTrack({
-        ...(data as unknown as GeneratedTrack),
+        ...data,
         id: `track_${Date.now()}`,
         createdAt: Date.now(),
         prompt: cleanPrompt,
@@ -613,7 +602,7 @@ export const MusicStudio: React.FC<MusicStudioProps> = ({
                 Song &amp; Rap Studio
               </h1>
               <p className="text-sm text-[#4D627A] mt-1">
-                Ask for any song, rap, or beat—composed with Free.ai and played live inside The Angels Tec.
+                Ask for any song, rap, or beat—composed with Gemini AI and played live inside The Angels Tec.
               </p>
             </div>
 

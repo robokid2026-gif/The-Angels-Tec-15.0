@@ -7,15 +7,6 @@ import express from "express";
 import { requireAuth, type AuthRequest } from "./src/middleware/auth.ts";
 import { isDatabaseConfigured } from "./src/db/index.ts";
 import {
-  composeSongFromFreeAi,
-  generateSlidesDeckFromFreeAi,
-  isFreeAiApiKeyConfigured,
-  queryFreeAiChat,
-  rewriteSlideFromFreeAi,
-  streamFreeAiChat,
-  type IncomingChatAttachment,
-} from "./src/server/freeAi.ts";
-import {
   deleteUserThread,
   getOrCreateUser,
   listUserDecks,
@@ -23,60 +14,27 @@ import {
   upsertThreadAndMessages,
   upsertUserDeck,
 } from "./src/db/users.ts";
+import {
+  checkGeminiStatus,
+  composeSongWithGemini,
+  generateSlidesWithGemini,
+  generateVoiceTurnWithGemini,
+  rewriteSlideWithGemini,
+  streamGeminiChat,
+} from "./src/server/gemini.ts";
+import type {
+  ChatAttachment,
+  ChatGroundingMode,
+  CompanionMode,
+  DoodleExpression,
+  SlideItem,
+  SongCreationMode,
+  UserLocation,
+  WeatherForecastData,
+} from "./src/types.ts";
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === "production";
-
-function clampNumber(
-  val: unknown,
-  min: number,
-  max: number,
-  fallback: number
-): number {
-  const num = Number(val);
-  if (!Number.isFinite(num)) return fallback;
-  return Math.max(min, Math.min(max, num));
-}
-
-function inferExpressionFromText(replyText: string, userText = ""): string {
-  const combined = `${userText} ${replyText}`.toLowerCase();
-  if (/\b(love|adore|heart|sweet|cherish|xoxo|darling|warmth)\b/.test(combined)) {
-    return "love";
-  }
-  if (/\b(wow|whoa|surprise|shocked|unexpected|no way|astonishing)\b/.test(combined)) {
-    return "surprised";
-  }
-  if (/\b(proud|nailed it|congrats|accomplished|milestone|well done|champion)\b/.test(combined)) {
-    return "proud";
-  }
-  if (/\b(haha|hehe|joke|funny|playful|tease|wink|silly|giggle)\b/.test(combined)) {
-    return "playful";
-  }
-  if (/\b(sleepy|tired|nap|bedtime|goodnight|yawn|drowsy|rest)\b/.test(combined)) {
-    return "sleepy";
-  }
-  if (/\b(shy|blush|embarrass|nervous|awkward|bashful)\b/.test(combined)) {
-    return "shy";
-  }
-  if (/\b(focus|step by step|equation|algorithm|debug|code|architecture|math)\b/.test(combined)) {
-    return "focused";
-  }
-  if (/\b(sorry|care|gentle|breathe|stress|comfort|hug|tough|overwhelm|sad|miss)\b/.test(combined)) {
-    return "empathetic";
-  }
-  if (/\b(amazing|awesome|woohoo|exciting|thrilled|celebrate|fantastic|sparkle)\b/.test(combined)) {
-    return "excited";
-  }
-  if (/\b(calm|serene|peaceful|quiet|mindful|soothing|relax|meditate)\b/.test(combined)) {
-    return "calm";
-  }
-  if (/\b(interesting|wonder|analyze|discover|investigate|how|why|explain)\b/.test(combined)) {
-    return "curious";
-  }
-  return "cheerful";
-}
-
-// Attachment helpers live in ./src/server/freeAi.ts
 
 function getWmoCondition(code: number): string {
   if (code === 0) return "Clear Sky";
@@ -112,18 +70,230 @@ async function startServer() {
   app.use(express.json({ limit: "60mb" }));
 
   app.get("/api/health", (_req, res) => {
-    res.json({ ok: true, service: "the-angels-tec" });
+    res.json({ ok: true, service: "the-angels-tec", engine: "gemini" });
   });
 
   app.get("/api/ai/status", (_req, res) => {
-    res.json({
-      defaultModel: "free-ai",
-      freeAi: {
-        configured: true,
-        apiKeyConfigured: isFreeAiApiKeyConfigured(),
-        models: ["qwen7b", "deepseek-r1"],
-      },
+    res.json(checkGeminiStatus());
+  });
+
+  app.post("/api/chat/stream", async (req, res) => {
+    const abortController = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
     });
+
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+
+    const sendEvent = (payload: Record<string, unknown>) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+
+    try {
+      const body = req.body as {
+        messages?: Array<{ role?: string; content?: string }>;
+        model?: string;
+        doodleMood?: DoodleExpression;
+        companionMode?: CompanionMode;
+        fastMode?: boolean;
+        groundingMode?: ChatGroundingMode;
+        userLocation?: UserLocation | null;
+        attachments?: ChatAttachment[];
+        weatherData?: WeatherForecastData;
+      };
+
+      const messages = Array.isArray(body?.messages)
+        ? body.messages
+            .filter((m) => m && typeof m.content === "string")
+            .map((m) => ({
+              role: (m.role === "assistant" ? "assistant" : "user") as
+                | "user"
+                | "assistant",
+              content: String(m.content || ""),
+            }))
+        : [];
+
+      if (messages.length === 0) {
+        sendEvent({ type: "error", error: "Please provide a message." });
+        res.end();
+        return;
+      }
+
+      const result = await streamGeminiChat({
+        messages,
+        requestedModel: typeof body?.model === "string" ? body.model : undefined,
+        doodleMood: body?.doodleMood,
+        companionMode: body?.companionMode,
+        fastMode: Boolean(body?.fastMode),
+        groundingMode: body?.groundingMode,
+        userLocation: body?.userLocation,
+        attachments: Array.isArray(body?.attachments) ? body.attachments : undefined,
+        weatherData: body?.weatherData,
+        signal: abortController.signal,
+        onDelta: (text) => {
+          sendEvent({ type: "delta", text });
+        },
+      });
+
+      sendEvent({
+        type: "done",
+        replyText: result.replyText,
+        expression: result.expression,
+        modelUsed: result.modelUsed,
+        groundingMode: result.groundingMode,
+        groundingSources: result.groundingSources,
+      });
+      res.end();
+    } catch (err) {
+      sendEvent({
+        type: "error",
+        error:
+          err instanceof Error
+            ? err.message
+            : "Could not complete Gemini AI request.",
+      });
+      res.end();
+    }
+  });
+
+  app.post("/api/voice/turn", async (req, res) => {
+    try {
+      const body = req.body as {
+        history?: Array<{ role?: string; content?: string }>;
+        companionMode?: CompanionMode;
+        model?: string;
+      };
+      const history = Array.isArray(body?.history)
+        ? body.history
+            .filter((m) => m && typeof m.content === "string")
+            .map((m) => ({
+              role: (m.role === "assistant" ? "assistant" : "user") as
+                | "user"
+                | "assistant",
+              content: String(m.content || ""),
+            }))
+        : [];
+
+      if (history.length === 0) {
+        res.status(400).json({ error: "Voice conversation history is required." });
+        return;
+      }
+
+      const result = await generateVoiceTurnWithGemini({
+        history,
+        companionMode: body?.companionMode,
+        requestedModel: typeof body?.model === "string" ? body.model : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : "Could not complete Direct Talk turn with Gemini AI.",
+      });
+    }
+  });
+
+  app.post("/api/slides/generate", async (req, res) => {
+    try {
+      const body = req.body as {
+        topic?: string;
+        slideCount?: number;
+        tone?: string;
+        model?: string;
+      };
+      const topic = String(body?.topic || "").trim();
+      if (!topic) {
+        res.status(400).json({ error: "Presentation topic is required." });
+        return;
+      }
+      const deck = await generateSlidesWithGemini({
+        topic,
+        slideCount: Number(body?.slideCount || 5),
+        tone: String(body?.tone || "Clean & Executive"),
+        requestedModel: typeof body?.model === "string" ? body.model : undefined,
+      });
+      res.json(deck);
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : "Could not generate slides with Gemini AI.",
+      });
+    }
+  });
+
+  app.post("/api/slides/rewrite", async (req, res) => {
+    try {
+      const body = req.body as {
+        slide?: SlideItem;
+        instruction?: string;
+        deckTitle?: string;
+        model?: string;
+      };
+      if (!body?.slide) {
+        res.status(400).json({ error: "Slide payload is required." });
+        return;
+      }
+      const updated = await rewriteSlideWithGemini({
+        slide: body.slide,
+        instruction: String(body?.instruction || "Refine copy clearly"),
+        deckTitle: String(body?.deckTitle || "Presentation"),
+        requestedModel: typeof body?.model === "string" ? body.model : undefined,
+      });
+      res.json(updated);
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : "Could not rewrite slide with Gemini AI.",
+      });
+    }
+  });
+
+  app.post("/api/music/compose", async (req, res) => {
+    try {
+      const body = req.body as {
+        prompt?: string;
+        mode?: SongCreationMode;
+        genre?: string;
+        lengthMode?: "clip" | "full";
+        companionMode?: CompanionMode;
+        model?: string;
+      };
+      const prompt = String(body?.prompt || "").trim();
+      if (!prompt) {
+        res.status(400).json({ error: "Song prompt is required." });
+        return;
+      }
+      const mode: SongCreationMode =
+        body?.mode === "rap" || body?.mode === "beat" ? body.mode : "song";
+      const track = await composeSongWithGemini({
+        prompt,
+        mode,
+        genre: String(body?.genre || "Ambient Pop"),
+        lengthMode: body?.lengthMode === "full" ? "full" : "clip",
+        companionMode: body?.companionMode,
+        requestedModel: typeof body?.model === "string" ? body.model : undefined,
+      });
+      res.json(track);
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : "Could not compose music with Gemini AI.",
+      });
+    }
   });
 
   app.get("/api/export-app", (_req, res) => {
@@ -228,7 +398,7 @@ async function startServer() {
           "   ```bash",
           "   npm install",
           "   ```",
-          "2. Copy `.env.example` to `.env` and optionally add `FREE_AI_API_KEY` (plus optional `DATABASE_URL`).",
+          "2. Copy `.env.example` to `.env` if setting `APP_URL`.",
           "3. Start the app locally on port 3000:",
           "   ```bash",
           "   npm run dev",
@@ -498,362 +668,6 @@ async function startServer() {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : "Failed to fetch weather.",
-      });
-    }
-  });
-
-  // Streaming SSE chat endpoint routed through Free.ai
-  app.post("/api/chat/stream", async (req, res) => {
-    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
-    res.flushHeaders?.();
-
-    const sendEvent = (payload: Record<string, unknown>) => {
-      if (!res.writableEnded) {
-        res.write(`data: ${JSON.stringify(payload)}\n\n`);
-      }
-    };
-
-    const abortController = new AbortController();
-    let clientClosed = false;
-    res.on("close", () => {
-      if (!res.writableEnded) {
-        clientClosed = true;
-        abortController.abort();
-      }
-    });
-
-    try {
-      const {
-        messages,
-        model,
-        fastMode,
-        companionMode,
-        doodleMood,
-        groundingMode,
-        userLocation,
-        attachments,
-      } = req.body as {
-        messages?: Array<{ role: "user" | "assistant"; content: string }>;
-        model?: string;
-        fastMode?: boolean;
-        companionMode?: "angels" | "angels-demons";
-        doodleMood?: string;
-        groundingMode?: "search" | "maps";
-        userLocation?: { latitude?: number; longitude?: number } | null;
-        attachments?: IncomingChatAttachment[];
-      };
-
-      if (!Array.isArray(messages) || messages.length === 0) {
-        sendEvent({ type: "error", error: "Messages array is required." });
-        res.end();
-        return;
-      }
-
-      const lastUserText = String(
-        messages[messages.length - 1]?.content || ""
-      ).trim();
-
-      if (!lastUserText && (!Array.isArray(attachments) || attachments.length === 0)) {
-        sendEvent({ type: "error", error: "Please enter a message for Free.ai." });
-        res.end();
-        return;
-      }
-
-      const activeModel =
-        model === "free-ai-thinking" ? "free-ai-thinking" : "free-ai";
-      const activeGrounding: "search" | "maps" =
-        groundingMode === "maps" ? "maps" : "search";
-
-      const { fullText } = await streamFreeAiChat({
-        messages,
-        requestedModel: activeModel,
-        fastMode: fastMode ?? true,
-        companionMode,
-        doodleMood,
-        groundingMode: activeGrounding,
-        userLocation,
-        attachments,
-        signal: abortController.signal,
-        onDelta: (piece) => {
-          if (!clientClosed && !res.writableEnded) {
-            sendEvent({ type: "delta", text: piece });
-          }
-        },
-      });
-
-      const expression = inferExpressionFromText(fullText, lastUserText);
-
-      sendEvent({
-        type: "done",
-        expression,
-        modelUsed: activeModel,
-        groundingMode: activeGrounding,
-      });
-      res.end();
-    } catch (err) {
-      if (!clientClosed) {
-        const msg =
-          err instanceof Error ? err.message : "Free.ai chat request failed.";
-        sendEvent({ type: "error", error: msg });
-      }
-      if (!res.writableEnded) res.end();
-    }
-  });
-
-  // Non-streaming chat endpoint routed through Free.ai
-  app.post("/api/chat", async (req, res) => {
-    try {
-      const {
-        messages,
-        model,
-        fastMode,
-        companionMode,
-        doodleMood,
-        groundingMode,
-        userLocation,
-        attachments,
-      } = req.body as {
-        messages?: Array<{ role: "user" | "assistant"; content: string }>;
-        model?: string;
-        fastMode?: boolean;
-        companionMode?: "angels" | "angels-demons";
-        doodleMood?: string;
-        groundingMode?: "search" | "maps";
-        userLocation?: { latitude?: number; longitude?: number } | null;
-        attachments?: IncomingChatAttachment[];
-      };
-
-      if (!Array.isArray(messages) || messages.length === 0) {
-        res.status(400).json({ error: "Messages array is required." });
-        return;
-      }
-
-      const lastUserText = String(
-        messages[messages.length - 1]?.content || ""
-      ).trim();
-      if (!lastUserText && (!Array.isArray(attachments) || attachments.length === 0)) {
-        res.status(400).json({ error: "Please enter a message for Free.ai." });
-        return;
-      }
-
-      const activeModel =
-        model === "free-ai-thinking" ? "free-ai-thinking" : "free-ai";
-      const activeGrounding: "search" | "maps" =
-        groundingMode === "maps" ? "maps" : "search";
-
-      const { reply } = await queryFreeAiChat({
-        messages,
-        requestedModel: activeModel,
-        fastMode: fastMode ?? true,
-        companionMode,
-        doodleMood,
-        groundingMode: activeGrounding,
-        userLocation,
-        attachments,
-      });
-
-      const expression = inferExpressionFromText(reply, lastUserText);
-
-      res.json({
-        reply,
-        expression,
-        modelUsed: activeModel,
-        groundingMode: activeGrounding,
-      });
-    } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : "Free.ai query failed.",
-      });
-    }
-  });
-
-  // Song & Beat endpoints routed through Free.ai
-  app.post("/api/music/compose", async (req, res) => {
-    try {
-      const { prompt, lengthMode } = req.body as {
-        prompt?: string;
-        lengthMode?: "clip" | "full";
-      };
-
-      const cleanPrompt = String(prompt || "").trim();
-      if (!cleanPrompt) {
-        res.status(400).json({ error: "Music prompt is required." });
-        return;
-      }
-
-      const track = await composeSongFromFreeAi({
-        prompt: cleanPrompt,
-        mode: "song",
-        lengthMode: lengthMode === "full" ? "full" : "clip",
-      });
-
-      res.json(track);
-    } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : "Music creation with Free.ai failed.",
-      });
-    }
-  });
-
-  app.post("/api/song-rap/generate", async (req, res) => {
-    try {
-      const { prompt, mode, genre, lengthMode, companionMode } = req.body as {
-        prompt?: string;
-        mode?: "song" | "rap" | "beat";
-        genre?: string;
-        lengthMode?: "clip" | "full";
-        companionMode?: "angels" | "angels-demons";
-      };
-
-      const cleanPrompt = String(prompt || "").trim();
-      if (!cleanPrompt) {
-        res
-          .status(400)
-          .json({ error: "Please enter a topic or vibe for your track." });
-        return;
-      }
-
-      const activeMode: "song" | "rap" | "beat" =
-        mode === "rap" ? "rap" : mode === "beat" ? "beat" : "song";
-
-      const track = await composeSongFromFreeAi({
-        prompt: cleanPrompt,
-        mode: activeMode,
-        genre,
-        lengthMode: lengthMode === "full" ? "full" : "clip",
-        companionMode,
-      });
-
-      res.json(track);
-    } catch (err) {
-      res.status(502).json({
-        error:
-          err instanceof Error
-            ? err.message
-            : "Song & Rap creation with Free.ai failed.",
-      });
-    }
-  });
-
-  // Slide Deck Generator routed through Free.ai
-  app.post("/api/slides/generate", async (req, res) => {
-    try {
-      const { topic, slideCount, audienceTone, tone: requestedTone } =
-        req.body as {
-          topic?: string;
-          slideCount?: number;
-          audienceTone?: string;
-          tone?: string;
-        };
-      const cleanTopic = String(topic || "").trim();
-      if (!cleanTopic) {
-        res.status(400).json({ error: "Presentation topic is required." });
-        return;
-      }
-
-      const count = Math.round(clampNumber(slideCount, 3, 10, 5));
-      const tone = String(
-        audienceTone || requestedTone || "clear, inspiring, visual"
-      ).trim();
-
-      const deck = await generateSlidesDeckFromFreeAi(cleanTopic, count, tone);
-
-      res.json(deck);
-    } catch (err) {
-      res.status(502).json({
-        error:
-          err instanceof Error
-            ? err.message
-            : "Slide deck generation with Free.ai failed.",
-      });
-    }
-  });
-
-  // Slide Rewriter routed through Free.ai
-  app.post("/api/slides/rewrite", async (req, res) => {
-    try {
-      const bodyObj = req.body as {
-        title?: string;
-        body?: string;
-        speakerNotes?: string;
-        layout?: string;
-        instruction?: string;
-        deckTitle?: string;
-        slide?: {
-          title?: string;
-          body?: string;
-          speakerNotes?: string;
-          layout?: string;
-        };
-      };
-
-      const title = bodyObj.slide?.title ?? bodyObj.title ?? "";
-      const body = bodyObj.slide?.body ?? bodyObj.body ?? "";
-      const speakerNotes =
-        bodyObj.slide?.speakerNotes ?? bodyObj.speakerNotes ?? "";
-      const layout = bodyObj.slide?.layout ?? bodyObj.layout;
-      const instruction = String(
-        bodyObj.instruction || "Polish and enrich with clear key facts"
-      ).trim();
-
-      const rewritten = await rewriteSlideFromFreeAi({
-        title,
-        body,
-        speakerNotes,
-        layout,
-        instruction,
-        deckTitle: bodyObj.deckTitle,
-      });
-
-      res.json(rewritten);
-    } catch (err) {
-      res.status(502).json({
-        error:
-          err instanceof Error
-            ? err.message
-            : "Slide rewrite with Free.ai failed.",
-      });
-    }
-  });
-
-  // Voice text-turn endpoint routed through Free.ai
-  app.post("/api/voice/turn", async (req, res) => {
-    try {
-      const { transcript, text, companionMode } = req.body as {
-        transcript?: string;
-        text?: string;
-        companionMode?: "angels" | "angels-demons";
-      };
-      const cleanQuery = String(transcript || text || "").trim();
-      if (!cleanQuery) {
-        res.status(400).json({
-          error: "Spoken text transcript is required for Free.ai voice turn.",
-        });
-        return;
-      }
-
-      const { reply } = await queryFreeAiChat({
-        messages: [{ role: "user", content: cleanQuery }],
-        requestedModel: "free-ai",
-        fastMode: true,
-        companionMode,
-        voiceMode: true,
-      });
-      const expression = inferExpressionFromText(reply, cleanQuery);
-
-      res.json({
-        transcript: cleanQuery,
-        reply,
-        expression,
-      });
-    } catch (err) {
-      res.status(502).json({
-        error:
-          err instanceof Error
-            ? err.message
-            : "Voice Free.ai query failed.",
       });
     }
   });

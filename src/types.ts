@@ -67,7 +67,12 @@ export type InteractionSource =
   | "thinking"
   | "reply";
 
-export type AppMode = "chat" | "slides" | "music" | "zen" | "game";
+export type AppMode =
+  | "chat"
+  | "slides"
+  | "music"
+  | "zen"
+  | "game";
 
 export type LayoutMode = "computer" | "mobile";
 
@@ -77,9 +82,9 @@ export type ZenCadenceId = "coherent" | "box" | "478";
 
 export type ZenSoundPreset = "celestial" | "ocean" | "rain";
 
-export type ChatModelId = "free-ai" | "free-ai-thinking";
+export type ChatModelId = string;
 
-export type ChatGroundingMode = "search" | "maps";
+export type ChatGroundingMode = "none" | "search" | "maps";
 
 export interface GroundingSource {
   kind: "web" | "maps";

@@ -19,6 +19,7 @@ import {
   Navigation,
   PhoneOff,
   Plus,
+  RefreshCw,
   SlidersHorizontal,
   Smile,
   Sparkles,
@@ -27,6 +28,10 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import {
+  fetchGeminiStatus,
+  type GeminiStatusResponse,
+} from "../utils/geminiClient";
 import type {
   AttachmentKind,
   ChatAttachment,
@@ -88,19 +93,32 @@ const EXPRESSION_LABEL: Record<DoodleExpression, string> = Object.fromEntries(
   ALL_EXPRESSIONS.map((e) => [e.id, e.label])
 ) as Record<DoodleExpression, string>;
 
-const MODEL_OPTIONS: Array<{
-  id: ChatModelId;
+const GEMINI_MODELS: Array<{
+  id: string;
   label: string;
   tierNote: string;
 }> = [
-  { id: "free-ai", label: "Free.ai (Qwen 3.6)", tierNote: "Fast · Vision-ready" },
-  { id: "free-ai-thinking", label: "Free.ai Thinking", tierNote: "DeepSeek-R1 Reasoning" },
+  {
+    id: "gemini-4-hydrogen",
+    label: "Gemini 4 Hydrogen",
+    tierNote: "Fast, smart Gemini 4 flagship model",
+  },
+  {
+    id: "gemini-3.1-flash-lite",
+    label: "Gemini 3.1 Flash Lite",
+    tierNote: "Ultra-low latency lightweight model",
+  },
 ];
 
-const MODEL_DISPLAY_LABEL: Record<string, string> = {
-  "free-ai": "Free.ai",
-  "free-ai-thinking": "Free.ai Thinking",
-};
+function formatModelLabel(modelId: string): string {
+  if (!modelId || modelId === "gemini-4-hydrogen") {
+    return "Gemini 4 Hydrogen";
+  }
+  if (modelId === "gemini-3.1-flash-lite") {
+    return "Gemini 3.1 Flash Lite";
+  }
+  return modelId;
+}
 
 const STARTER_PROMPTS = [
   "Explain how ocean currents shape Earth's climate",
@@ -430,6 +448,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
   const [showPlusMenu, setShowPlusMenu] = useState(false);
   const [showControlsMenu, setShowControlsMenu] = useState(false);
+  const [geminiInfo, setGeminiInfo] = useState<GeminiStatusResponse | null>(null);
+  const [isRefreshingModels, setIsRefreshingModels] = useState(false);
   const [hiddenModes, setHiddenModes] = useState<{
     search: boolean;
     maps: boolean;
@@ -457,6 +477,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [isDragOver, setIsDragOver] = useState(false);
   const [readingMessageId, setReadingMessageId] = useState<string | null>(null);
 
+  const refreshGeminiModels = async () => {
+    setIsRefreshingModels(true);
+    try {
+      const status = await fetchGeminiStatus();
+      setGeminiInfo(status);
+    } finally {
+      setIsRefreshingModels(false);
+    }
+  };
+
   useEffect(() => {
     try {
       localStorage.setItem(
@@ -470,13 +500,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
   useEffect(() => {
     if (!showControlsMenu) return;
+    void refreshGeminiModels();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setShowControlsMenu(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [showControlsMenu]);
 
   const anyModeVisible =
@@ -941,9 +974,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     {!isUser && msg.modelUsed && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span>
-                          {MODEL_DISPLAY_LABEL[msg.modelUsed] || "Free.ai"}
-                        </span>
+                        <span>{formatModelLabel(msg.modelUsed)}</span>
                       </>
                     )}
                     {!isUser && msg.groundingMode === "maps" && (
@@ -1027,9 +1058,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     <span className="w-1.5 h-1.5 rounded-full bg-[#0284C7] animate-bounce" />
                   </span>
                   <span>
-                    {selectedModel === "free-ai-thinking"
-                      ? "Free.ai is thinking deeply..."
-                      : "Free.ai is responding..."}
+                    Asking Gemini AI ({formatModelLabel(selectedModel)})...
                   </span>
                 </div>
               )}
@@ -1114,7 +1143,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 <SlidersHorizontal className="w-3.5 h-3.5 text-[#0284C7]" />
                 <span>Controls</span>
                 <span className="text-[#6B8199] font-medium">
-                  · {MODEL_DISPLAY_LABEL[selectedModel] ?? selectedModel}
+                  · {formatModelLabel(selectedModel)}
                 </span>
                 <ChevronDown className="w-3.5 h-3.5 text-[#647D96]" />
               </button>
@@ -1168,7 +1197,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           Controls
                         </h2>
                         <p className="text-[11px] text-[#6B8199]">
-                          Free.ai models, modes, moods, and doodle gesture controls
+                          Gemini AI models, grounding, moods, and doodle gesture controls
                         </p>
                       </div>
                     </div>
@@ -1183,15 +1212,34 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   </div>
 
                   <div className="overflow-y-auto thin-scrollbar pt-3 space-y-4">
-                    {/* 1. AI Engine (Free.ai) */}
+                    {/* 1. Gemini AI Model Selection */}
                     <div>
                       <div className="flex items-center justify-between gap-2 pb-2">
                         <span className="text-[11px] font-semibold uppercase tracking-wider text-[#556B82]">
-                          Free.ai Engine
+                          Gemini AI Model
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEffects.playClick();
+                            void refreshGeminiModels();
+                          }}
+                          className="h-6 px-2 rounded-md border border-[#BAE6FD] bg-[#E8F4FD] hover:bg-[#D8EEFC] text-[11px] font-semibold text-[#0369A1] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${
+                              isRefreshingModels ? "animate-spin" : ""
+                            }`}
+                          />
+                          <span>Refresh Status</span>
+                        </button>
                       </div>
+
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {MODEL_OPTIONS.map((opt) => {
+                        {(geminiInfo?.models && geminiInfo.models.length > 0
+                          ? geminiInfo.models
+                          : GEMINI_MODELS
+                        ).map((opt) => {
                           const active = selectedModel === opt.id;
                           return (
                             <button
@@ -1228,6 +1276,12 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           );
                         })}
                       </div>
+
+                      {geminiInfo && !geminiInfo.connected && geminiInfo.error && (
+                        <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900 leading-relaxed">
+                          {geminiInfo.error}
+                        </p>
+                      )}
                     </div>
 
                     {/* 2. Search Mode, Map Mode, Lightning Mode & Emotions with Hide/Show buttons */}
@@ -1309,7 +1363,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                               type="button"
                               onClick={() => {
                                 soundEffects.playClick();
-                                onSelectGrounding("search");
+                                onSelectGrounding(
+                                  groundingMode === "search" ? "none" : "search"
+                                );
                               }}
                               className={`w-full h-8 px-3 rounded-lg border inline-flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
                                 groundingMode === "search"
@@ -1377,7 +1433,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                                 type="button"
                                 onClick={() => {
                                   soundEffects.playClick();
-                                  onSelectGrounding("maps");
+                                  onSelectGrounding(
+                                    groundingMode === "maps" ? "none" : "maps"
+                                  );
                                 }}
                                 className={`flex-1 h-8 px-3 rounded-lg border inline-flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
                                   groundingMode === "maps"
